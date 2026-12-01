@@ -111,6 +111,47 @@ router.patch('/:id', asyncHandler(async (req, res) => {
   res.json({ data: theme })
 }))
 
+router.post('/:id/clone', asyncHandler(async (req, res) => {
+  const source = await requireOwnedTheme(req.params.id, req.user.id)
+  const requestedName = typeof req.body?.name === 'string' && req.body.name.trim()
+    ? req.body.name.trim()
+    : `${source.name} Copy`
+  const baseSlug = (typeof req.body?.slug === 'string' && req.body.slug.trim()
+    ? req.body.slug.trim()
+    : `${source.slug}-copy`)
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'theme-copy'
+
+  let candidateName = requestedName
+  let candidateSlug = baseSlug
+  let suffix = 2
+  while (await prisma.theme.findFirst({
+    where: {
+      userId: req.user.id,
+      OR: [
+        { name: { equals: candidateName, mode: 'insensitive' } },
+        { slug: { equals: candidateSlug, mode: 'insensitive' } },
+      ],
+    },
+    select: { id: true },
+  })) {
+    candidateName = `${requestedName} ${suffix}`
+    candidateSlug = `${baseSlug}-${suffix}`
+    suffix += 1
+  }
+
+  const cloned = await prisma.theme.create({
+    data: {
+      name: candidateName,
+      slug: candidateSlug,
+      configJson: source.configJson,
+      userId: req.user.id,
+    },
+  })
+  res.status(201).json({ data: cloned })
+}))
+
 router.delete('/:id', asyncHandler(async (req, res) => {
   await requireOwnedTheme(req.params.id, req.user.id)
   await prisma.theme.delete({ where: { id: req.params.id } })

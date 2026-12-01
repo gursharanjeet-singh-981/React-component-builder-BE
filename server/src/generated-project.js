@@ -7,8 +7,10 @@ function toHtmlTitle(value) {
     .replaceAll("'", '&#39;')
 }
 
-export function createGeneratedProjectFiles(pageName, jsx) {
+export function createGeneratedProjectFiles(pageName, jsx, themeCss = '') {
   const title = toHtmlTitle(pageName)
+  const baseCss = '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n'
+  const indexCss = themeCss ? `${baseCss}\n${themeCss}\n` : baseCss
 
   return [
     {
@@ -37,7 +39,7 @@ export function createGeneratedProjectFiles(pageName, jsx) {
     },
     {
       path: 'src/index.css',
-      content: '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n',
+      content: indexCss,
     },
     {
       path: 'vite.config.js',
@@ -58,8 +60,10 @@ export function createGeneratedProjectFiles(pageName, jsx) {
   ]
 }
 
-export function createGeneratedMultiPageProjectFiles(projectName, pages) {
+export function createGeneratedMultiPageProjectFiles(projectName, pages, themeCss = '') {
   const title = toHtmlTitle(projectName)
+  const baseCss = '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n'
+  const indexCss = themeCss ? `${baseCss}\n${themeCss}\n` : baseCss
   const pageComponents = pages.map((page, index) => ({
     ...page,
     componentName: `ProjectPage${index + 1}`,
@@ -123,7 +127,7 @@ export default function App() {
     },
     {
       path: 'src/index.css',
-      content: '@tailwind base;\n@tailwind components;\n@tailwind utilities;\n',
+      content: indexCss,
     },
     {
       path: 'vite.config.js',

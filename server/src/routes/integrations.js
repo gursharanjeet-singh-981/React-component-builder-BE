@@ -234,6 +234,7 @@ router.post('/vercel/deploy', requireAuthentication, asyncHandler(async (req, re
   const name = requireText(req.body?.name, 'name')
   const pageName = requireText(req.body?.pageName, 'pageName')
   const jsx = requireText(req.body?.jsx, 'jsx')
+  const themeCss = typeof req.body?.themeCss === 'string' ? req.body.themeCss.slice(0, 200_000) : ''
   if (!/^[a-z0-9._-]{1,100}$/.test(name)) {
     throw new ApiError(400, 'VALIDATION_ERROR', 'Project name may contain lowercase letters, numbers, dots, underscores, and hyphens.')
   }
@@ -276,7 +277,7 @@ router.post('/vercel/deploy', requireAuthentication, asyncHandler(async (req, re
     buildCommand: 'npm run build',
     outputDirectory: 'dist',
   }
-  const files = createGeneratedProjectFiles(pageName, jsx).map(({ path, content }) => ({
+  const files = createGeneratedProjectFiles(pageName, jsx, themeCss).map(({ path, content }) => ({
     file: path,
     data: content,
     encoding: 'utf-8',
@@ -400,7 +401,8 @@ router.post('/vercel/deploy-project', requireAuthentication, asyncHandler(async 
     buildCommand: 'npm run build',
     outputDirectory: 'dist',
   }
-  const files = createGeneratedMultiPageProjectFiles(project.slug, pages).map(({ path, content }) => ({
+  const themeCss = typeof req.body?.themeCss === 'string' ? req.body.themeCss.slice(0, 200_000) : ''
+  const files = createGeneratedMultiPageProjectFiles(project.slug, pages, themeCss).map(({ path, content }) => ({
     file: path,
     data: content,
     encoding: 'utf-8',
