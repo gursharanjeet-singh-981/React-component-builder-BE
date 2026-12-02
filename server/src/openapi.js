@@ -647,7 +647,7 @@ const openapi = {
         required: ['token', 'password'],
         properties: {
           token: { type: 'string', minLength: 64, maxLength: 64 },
-          password: { type: 'string', minLength: 8, maxLength: 256, writeOnly: true },
+          password: { type: 'string', minLength: 1, maxLength: 256, writeOnly: true },
         },
         example: { token: 'replace-with-the-token-from-the-email', password: 'a-new-strong-password' },
       },

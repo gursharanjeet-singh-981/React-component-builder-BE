@@ -115,9 +115,9 @@ Consumes the single-use token from the email and updates the account password:
 }
 ```
 
-Passwords must be between 8 and 256 characters. Expired, invalid, or previously
-used tokens return `400 INVALID_RESET_TOKEN`. After a successful reset, sign in
-with the new password using `POST /api/auth/login`.
+Passwords must be non-empty and no more than 256 characters. Expired, invalid,
+or previously used tokens return `400 INVALID_RESET_TOKEN`. After a successful
+reset, sign in with the new password using `POST /api/auth/login`.
 
 ### `GET /api/auth/me`
 
