@@ -144,8 +144,8 @@ router.post('/reset-password', asyncHandler(async (req, res) => {
   if (!/^[\da-f]{64}$/i.test(token)) {
     throw new ApiError(400, 'INVALID_RESET_TOKEN', 'The password reset link is invalid or expired.')
   }
-  if (password.length < 8 || password.length > 256) {
-    throw new ApiError(400, 'VALIDATION_ERROR', 'password must be between 8 and 256 characters.')
+  if (password.length > 256) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'password must be 256 characters or fewer.')
   }
 
   const tokenHash = hashResetToken(token)
