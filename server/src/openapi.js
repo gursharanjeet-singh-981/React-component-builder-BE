@@ -93,6 +93,7 @@ const openapi = {
     { name: 'Pages', description: 'Page content, versions, and publishing.' },
     { name: 'Components', description: 'Reusable builder components.' },
     { name: 'Media', description: 'User-owned image assets with folder paths.' },
+    { name: 'AI generation', description: 'Generate editable builder layouts with Gemini.' },
     { name: 'Integrations', description: 'Deploy generated projects directly to Vercel.' },
   ],
   paths: {
@@ -208,6 +209,22 @@ const openapi = {
         responses: {
           200: jsonResponse('Backend and database are connected.', schemaRef('HealthOk')),
           503: jsonResponse('Database is unavailable.', schemaRef('HealthUnavailable')),
+        },
+      },
+    },
+    '/api/generate-from-prompt': {
+      post: {
+        tags: ['AI generation'],
+        operationId: 'generateBuilderPageFromPrompt',
+        summary: 'Generate an editable builder page with Gemini',
+        description: 'Generates a validated Component Builder layout from a text prompt and optional desktop/mobile design images. Gemini credentials remain server-side.',
+        requestBody: requestBody('GenerateBuilderPageRequest'),
+        responses: {
+          200: jsonResponse('Generated editable builder page.', schemaRef('GeneratedBuilderPage')),
+          400: jsonResponse('The prompt or optional design images are invalid.', schemaRef('GenerateError')),
+          500: jsonResponse('Gemini is not configured.', schemaRef('GenerateError')),
+          429: jsonResponse('Gemini quota or rate limit was reached.', schemaRef('GenerateError')),
+          502: jsonResponse('Gemini generation failed or returned an invalid layout.', schemaRef('GenerateError')),
         },
       },
     },
@@ -607,6 +624,74 @@ const openapi = {
       bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
     },
     schemas: {
+      GenerateBuilderPageRequest: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          prompt: {
+            type: 'string',
+            minLength: 1,
+            maxLength: 4000,
+            pattern: '\\S',
+            description: 'Description of the page to generate.',
+          },
+          pageName: {
+            type: 'string',
+            maxLength: 100,
+            description: 'Optional name for an image-based editable page.',
+          },
+          desktopImage: {
+            type: 'object',
+            required: ['data', 'mime_type'],
+            properties: {
+              data: { type: 'string', description: 'Base64 design image data.' },
+              mime_type: { type: 'string', enum: ['image/png', 'image/jpeg', 'image/webp'] },
+            },
+          },
+          mobileImage: {
+            type: 'object',
+            required: ['data', 'mime_type'],
+            properties: {
+              data: { type: 'string', description: 'Base64 mobile design image data.' },
+              mime_type: { type: 'string', enum: ['image/png', 'image/jpeg', 'image/webp'] },
+            },
+          },
+        },
+        anyOf: [{ required: ['prompt'] }, { required: ['desktopImage'] }],
+        example: {
+          pageName: 'Coffee House',
+          prompt: 'Recreate the uploaded design as an editable page.',
+          desktopImage: {
+            data: '<base64 image data>',
+            mime_type: 'image/png',
+          },
+        },
+      },
+      GeneratedBuilderPage: {
+        type: 'object',
+        required: ['success', 'data'],
+        properties: {
+          success: { type: 'boolean', enum: [true] },
+          data: {
+            type: 'object',
+            required: ['name', 'rows'],
+            properties: {
+              name: { type: 'string', description: 'Generated builder document name.' },
+              rows: {
+                type: 'array',
+                minItems: 1,
+                description: 'Rows containing columns and editable builder elements.',
+                items: { type: 'object' },
+              },
+            },
+          },
+        },
+      },
+      GenerateError: {
+        type: 'object',
+        required: ['error'],
+        properties: { error: { type: 'string' } },
+      },
       User: {
         type: 'object',
         required: ['id', 'email', 'name', 'profileImage', 'createdAt'],
