@@ -24,6 +24,76 @@ operations in `server/src`, including request/response schemas, examples,
 filters, status codes, and validation rules. The documentation routes
 themselves are not business operations in the contract.
 
+### Editable builder page generation
+
+`POST /api/generate-from-prompt` creates a native, editable Component Builder
+layout from a text prompt, optionally guided by uploaded desktop and mobile
+design images. It does not save or publish the page. The endpoint uses the
+backend's `GEMINI_API_KEY` and does not accept or return JSX.
+
+Request:
+
+```json
+{
+  "prompt": "Create a warm landing page for a neighborhood coffee house."
+}
+```
+
+Prompts are limited to 4,000 characters. Send either a `prompt` or a
+`desktopImage`; an optional prompt can guide image-based generation. Successful
+responses contain a `data.name` and `data.rows` value that can be imported into
+the Component Builder:
+
+```json
+{
+  "success": true,
+  "data": {
+    "name": "Coffee House",
+    "rows": [
+      {
+        "cols": [
+          {
+            "flex": 1,
+            "elements": [
+              {
+                "type": "hero",
+                "title": "Good mornings start here",
+                "subtitle": "Coffee, baked fresh every day."
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Invalid prompts return HTTP 400. Missing Gemini configuration returns HTTP 500;
+generation or invalid Gemini output returns HTTP 502 (or Gemini's rate-limit
+status when available).
+
+To generate from a design image, include `desktopImage` and optionally
+`mobileImage` and `pageName`. Image objects use base64 `data` and a `mime_type`
+(`image/png`, `image/jpeg`, or `image/webp`):
+
+```json
+{
+  "pageName": "Coffee House",
+  "desktopImage": {
+    "data": "<base64 image data>",
+    "mime_type": "image/png"
+  },
+  "mobileImage": {
+    "data": "<base64 image data>",
+    "mime_type": "image/jpeg"
+  }
+}
+```
+
+Uploaded images are sent to Gemini for generation and are not saved by this
+endpoint.
+
 The Express API runs on `http://localhost:3001` by default. Set `PORT` to
 change the port. All endpoints are prefixed with `/api`, use JSON request and
 response bodies, and return errors in this format:
