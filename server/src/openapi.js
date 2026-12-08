@@ -228,6 +228,25 @@ const openapi = {
         },
       },
     },
+    '/api/analyze-page': {
+      post: {
+        tags: ['AI generation'],
+        operationId: 'analyzeBuilderPage',
+        summary: 'Review or refine an editable builder page with Gemini',
+        description: 'Without a prompt, returns advisory page-review findings. With a prompt, continues a contextual AI editing conversation and may return allowlisted element-property changes for user confirmation. Supplied page content is sent to Gemini; this endpoint never modifies or saves the page.',
+        security: bearerSecurity,
+        requestBody: requestBody('AnalyzeBuilderPageRequest'),
+        responses: {
+          200: jsonResponse('Page-review findings.', schemaRef('AnalyzedBuilderPage')),
+          400: jsonResponse('The page content is invalid.', schemaRef('GenerateError')),
+          401: responseRef('Unauthorized'),
+          413: jsonResponse('The page content is too large to review.', schemaRef('GenerateError')),
+          500: jsonResponse('Gemini is not configured.', schemaRef('GenerateError')),
+          429: jsonResponse('Gemini quota or rate limit was reached.', schemaRef('GenerateError')),
+          502: jsonResponse('Gemini review failed or returned invalid results.', schemaRef('GenerateError')),
+        },
+      },
+    },
     '/api/themes': {
       get: {
         tags: ['Themes'],
@@ -682,6 +701,78 @@ const openapi = {
                 minItems: 1,
                 description: 'Rows containing columns and editable builder elements.',
                 items: { type: 'object' },
+              },
+            },
+          },
+        },
+      },
+      AnalyzeBuilderPageRequest: {
+        type: 'object',
+        required: ['pageName', 'rows'],
+        properties: {
+          pageName: { type: 'string', maxLength: 100 },
+          rows: { type: 'array', minItems: 1, maxItems: 40, items: { type: 'object' } },
+          globalFont: { type: 'string', maxLength: 200 },
+          theme: { type: 'object', additionalProperties: true },
+          prompt: { type: 'string', maxLength: 2000, description: 'Optional follow-up instruction; omit it to run a design review.' },
+          sourcePrompt: { type: 'string', maxLength: 4000, description: 'Original AI page-generation brief, when available.' },
+          conversation: {
+            type: 'array',
+            maxItems: 8,
+            items: {
+              type: 'object',
+              required: ['role', 'content'],
+              properties: {
+                role: { type: 'string', enum: ['user', 'assistant'] },
+                content: { type: 'string', maxLength: 2000 },
+              },
+            },
+          },
+        },
+        example: {
+          pageName: 'Home',
+          globalFont: 'Inter',
+          theme: {},
+          rows: [{ cols: [{ elements: [{ type: 'hero', title: 'Welcome' }] }] }],
+        },
+      },
+      AnalyzedBuilderPage: {
+        type: 'object',
+        required: ['success', 'data'],
+        properties: {
+          success: { type: 'boolean', enum: [true] },
+          data: {
+            type: 'object',
+            required: ['message', 'findings'],
+            properties: {
+              message: { type: 'string', maxLength: 1000 },
+              findings: {
+                type: 'array',
+                maxItems: 8,
+                items: {
+                  type: 'object',
+                  required: ['title', 'category', 'severity', 'observation', 'recommendation'],
+                  properties: {
+                    title: { type: 'string', maxLength: 120 },
+                    category: { type: 'string', enum: ['design', 'consistency', 'responsive', 'content', 'accessibility'] },
+                    severity: { type: 'string', enum: ['high', 'medium', 'low'] },
+                    observation: { type: 'string', maxLength: 500 },
+                    recommendation: { type: 'string', maxLength: 500 },
+                    change: {
+                      nullable: true,
+                      type: 'object',
+                      required: ['elementId', 'elementType', 'elementLabel', 'field', 'before', 'after'],
+                      properties: {
+                        elementId: { type: 'string' },
+                        elementType: { type: 'string' },
+                        elementLabel: { type: 'string', maxLength: 100 },
+                        field: { type: 'string' },
+                        before: { type: 'string' },
+                        after: { type: 'string', maxLength: 500 },
+                      },
+                    },
+                  },
+                },
               },
             },
           },
