@@ -94,6 +94,23 @@ To generate from a design image, include `desktopImage` and optionally
 Uploaded images are sent to Gemini for generation and are not saved by this
 endpoint.
 
+### Existing page review
+
+`POST /api/analyze-page` reviews the current page structure, visible text, and
+theme settings with Gemini and returns up to eight advisory findings. Include a
+`prompt` and optional recent `conversation` to use it as a contextual follow-up
+assistant for the current page. It requires a signed-in user's bearer token.
+The request is limited to 40 rows and 120,000 characters. Page content and
+prompts are sent to Gemini; this endpoint does not modify or save the page.
+
+Omit `prompt` to run a review. For follow-up edits, include the user's prompt,
+the original generation brief if available, and up to eight recent chat turns.
+Successful responses return
+`{ "success": true, "data": { "message": "...", "findings": [...] } }`.
+Each finding may also include a safe, allowlisted `change` with the target
+element, property, current value, and suggested value. The builder presents
+those edits for review and requires explicit confirmation before applying them.
+
 The Express API runs on `http://localhost:3001` by default. Set `PORT` to
 change the port. All endpoints are prefixed with `/api`, use JSON request and
 response bodies, and return errors in this format:
