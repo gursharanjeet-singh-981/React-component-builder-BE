@@ -14,6 +14,7 @@ import integrationsRouter from './routes/integrations.js'
 import { requireAuthentication } from './auth-middleware.js'
 import generateHandler from '../../api/generate.js'
 import generateFromPromptHandler from '../../api/generate-from-prompt.js'
+import generateThemeHandler from '../../api/generate-theme.js'
 import analyzePageHandler from '../../api/analyze-page.js'
 
 const app = express()
@@ -66,6 +67,7 @@ app.get('/api/health', asyncHandler(async (req, res) => {
 
 app.post('/api/generate', asyncHandler(generateHandler))
 app.post('/api/generate-from-prompt', asyncHandler(generateFromPromptHandler))
+app.post('/api/generate-theme', requireAuthentication, asyncHandler(generateThemeHandler))
 app.post('/api/analyze-page', requireAuthentication, asyncHandler(analyzePageHandler))
 
 app.use('/api/auth', authRouter)

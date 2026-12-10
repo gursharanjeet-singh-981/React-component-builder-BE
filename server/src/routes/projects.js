@@ -145,6 +145,32 @@ router.patch('/:id', asyncHandler(async (req, res) => {
   res.json({ data: project })
 }))
 
+router.post('/:id/apply-theme', asyncHandler(async (req, res) => {
+  await requireOwnedProject(req.params.id, req.user.id)
+  const themeId = requireText(req.body?.themeId, 'themeId')
+  const theme = await prisma.theme.findFirst({
+    where: { id: themeId, userId: req.user.id },
+    select: { id: true, name: true, slug: true, configJson: true },
+  })
+  if (!theme) {
+    throw new ApiError(404, 'NOT_FOUND', 'Theme was not found.')
+  }
+
+  const result = await prisma.page.updateMany({
+    where: { projectId: req.params.id, userId: req.user.id },
+    data: { themeId },
+  })
+
+  res.json({
+    data: {
+      projectId: req.params.id,
+      themeId,
+      theme,
+      updatedPagesCount: result.count,
+    },
+  })
+}))
+
 router.delete('/:id', asyncHandler(async (req, res) => {
   await requireOwnedProject(req.params.id, req.user.id)
   const pageCount = await prisma.page.count({
