@@ -435,7 +435,10 @@ local development.
   Vercel token.
 - `GET /api/integrations/publishing-results/:documentId` returns that
   authenticated user's saved deployment details for a Builder document, or
-  `null` when the document has not been deployed.
+  `null` when the document has not been deployed. Add `?refresh=true` to
+  refresh an in-progress deployment from Vercel or retrieve missing details
+  for an already failed deployment. Relevant build-log lines are saved with
+  the latest status.
 - `PUT /api/integrations/publishing-results/:documentId` stores deployment
   metadata in the database. Records are isolated by user and Builder document
   ID; provider credentials are not included.
@@ -489,7 +492,31 @@ and 4 MB total.
 
 `/` opens the page with slug `home`, or the first page when no `home` page
 exists. Other pages are available at `/<slug>`. The latest deployment result
-and Vercel project ID are saved to the project record.
+and Vercel project ID are saved to the project record. If Vercel rejects the
+deployment request, the failure message is saved there as well.
+
+The project dashboard checks queued deployments until Vercel reports a final
+state. The latest status and any provider error message/code are saved to the
+project record. On failure, the status refresh also retrieves a bounded excerpt
+of relevant Vercel build-log lines when available. Retry a failed deployment
+by calling this endpoint again with the current complete set of project pages.
+
+### `GET /api/integrations/vercel/projects/:projectId/deployment-status`
+
+Refreshes the latest deployment's state and failure details from Vercel for an
+owned project. Requires a connected Vercel account and returns the saved
+deployment result, including `deploymentError` and `deploymentErrorCode` when
+Vercel reports an error or cancellation. The endpoint returns `409` if the
+project has no deployment ID to check. Failure details include a short,
+filtered build-log excerpt when Vercel provides one.
+
+### `GET /api/integrations/vercel/deployments/:deploymentId/logs`
+
+Returns the full Vercel event/build log for the latest deployment on a
+user-owned project or Builder document. Pass exactly one owner reference:
+`?projectId=<project-id>` or `?documentId=<builder-document-id>`. The endpoint
+checks that the deployment ID matches the saved record and fetches logs only
+when requested; full logs are not stored in the database.
 
 ## Media assets
 

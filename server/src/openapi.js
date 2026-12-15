@@ -473,14 +473,23 @@ const openapi = {
       },
     },
     '/api/integrations/publishing-results/{documentId}': {
-      parameters: [{ ...idParameter, name: 'documentId', description: 'Stable Builder document ID.' }],
+      parameters: [
+        { ...idParameter, name: 'documentId', description: 'Stable Builder document ID.' },
+        {
+          name: 'refresh',
+          in: 'query',
+          required: false,
+          description: 'When true, refresh an in-progress deployment or retrieve missing failure-log details before returning it.',
+          schema: { type: 'boolean' },
+        },
+      ],
       get: {
         tags: ['Integrations'],
         operationId: 'getBuilderPublishingResults',
-        summary: 'Get the saved Vercel deployment for a Builder document',
+        summary: 'Get or refresh the saved Vercel deployment for a Builder document',
         security: bearerSecurity,
         responses: {
-          200: jsonResponse('Saved publishing results, or null when none exist.', {
+          200: jsonResponse('Saved publishing results, refreshed from Vercel when refresh=true.', {
             type: 'object',
             required: ['data'],
             properties: { data: { oneOf: [schemaRef('BuilderPublishingResultRecord'), { type: 'null' }] } },
@@ -542,6 +551,67 @@ const openapi = {
           202: dataResponse('Project created and deployment queued.', 'VercelDeployment'),
           ...authErrors,
           400: responseRef('BadRequest'),
+          502: responseRef('IntegrationError'),
+          ...readErrors,
+        },
+      },
+    },
+    '/api/integrations/vercel/projects/{projectId}/deployment-status': {
+      parameters: [{
+        name: 'projectId',
+        in: 'path',
+        required: true,
+        schema: { type: 'string', format: 'uuid' },
+      }],
+      get: {
+        tags: ['Integrations'],
+        operationId: 'getProjectVercelDeploymentStatus',
+        summary: 'Refresh the latest project deployment status from Vercel',
+        security: bearerSecurity,
+        responses: {
+          200: dataResponse('Latest deployment state and provider failure details, including a bounded build-log excerpt when available.', 'VercelDeployment'),
+          ...authErrors,
+          404: responseRef('NotFound'),
+          409: responseRef('Conflict'),
+          502: responseRef('IntegrationError'),
+          ...readErrors,
+        },
+      },
+    },
+    '/api/integrations/vercel/deployments/{deploymentId}/logs': {
+      parameters: [
+        {
+          name: 'deploymentId',
+          in: 'path',
+          required: true,
+          schema: { type: 'string' },
+        },
+        {
+          name: 'projectId',
+          in: 'query',
+          required: false,
+          description: 'Owned project containing the current deployment.',
+          schema: { type: 'string', format: 'uuid' },
+        },
+        {
+          name: 'documentId',
+          in: 'query',
+          required: false,
+          description: 'Builder document containing the current deployment.',
+          schema: { type: 'string', maxLength: 200 },
+        },
+      ],
+      get: {
+        tags: ['Integrations'],
+        operationId: 'getVercelDeploymentLogs',
+        summary: 'Get full logs for an owned Vercel deployment',
+        security: bearerSecurity,
+        description: 'Provide exactly one of projectId or documentId. The deployment ID must match the latest saved deployment for that owned record.',
+        responses: {
+          200: dataResponse('Full Vercel deployment event logs.', 'VercelDeploymentLogs'),
+          ...authErrors,
+          400: responseRef('BadRequest'),
+          404: responseRef('NotFound'),
           502: responseRef('IntegrationError'),
           ...readErrors,
         },
@@ -1096,6 +1166,18 @@ const openapi = {
           deploymentId: { type: 'string' },
           deploymentUrl: { type: 'string', format: 'uri', nullable: true },
           deploymentState: { type: 'string' },
+          deploymentError: { type: 'string', nullable: true },
+          deploymentErrorCode: { type: 'string', nullable: true },
+          deploymentLogsChecked: { type: 'boolean' },
+          deploymentUpdatedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      VercelDeploymentLogs: {
+        type: 'object',
+        required: ['deploymentId', 'logs'],
+        properties: {
+          deploymentId: { type: 'string' },
+          logs: { type: 'string' },
         },
       },
       ApiError: {
