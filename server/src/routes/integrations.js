@@ -11,6 +11,15 @@ import { requireAuthentication } from '../auth-middleware.js'
 const router = Router()
 const providers = new Set(['vercel'])
 const vercelApi = 'https://api.vercel.com'
+const activeDeploymentStates = new Set([
+  'QUEUED',
+  'INITIALIZING',
+  'BUILDING',
+  'ANALYZING',
+  'UPLOADING',
+  'DEPLOYING',
+  'FINALIZING',
+])
 
 function getEncryptionKey() {
   const encodedKey = process.env.INTEGRATION_TOKEN_ENCRYPTION_KEY
@@ -89,6 +98,118 @@ async function requestProviderJson(url, token, provider, options = {}) {
   return result
 }
 
+function extractBuildErrorDetails(events) {
+  if (!Array.isArray(events)) return ''
+
+  const lines = events
+    .flatMap((event) => {
+      const text = event?.payload?.text || event?.text
+      return typeof text === 'string' ? text.split(/\r?\n/) : []
+    })
+    .map((line) => line
+      .replace(/\u001b\[[0-9;]*m/g, '')
+      .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [redacted]')
+      .replace(/\b((?:api[_-]?key|access[_-]?token|password|secret)\s*[=:]\s*)[^\s,;]+/gi, '$1[redacted]')
+      .trim())
+    .filter(Boolean)
+
+  const diagnosticPattern = /error during build|transform failed|expected .+ but found|failed to compile|module not found|could not resolve|cannot find module|syntaxerror|typeerror|referenceerror|error TS\d+|(?:^|\s)error:/i
+  let diagnosticIndex = -1
+  for (let index = 0; index < lines.length; index += 1) {
+    if (diagnosticPattern.test(lines[index])) diagnosticIndex = index
+  }
+  if (diagnosticIndex < 0) return ''
+
+  return lines
+    .slice(Math.max(0, diagnosticIndex - 3), Math.min(lines.length, diagnosticIndex + 9))
+    .join('\n')
+    .slice(0, 3500)
+}
+
+async function getVercelBuildErrorDetails(deploymentId, token) {
+  try {
+    const events = await requestProviderJson(
+      `${vercelApi}/v3/deployments/${encodeURIComponent(deploymentId)}/events?direction=forward&limit=1000`,
+      token,
+      'Vercel',
+    )
+    return extractBuildErrorDetails(events)
+  } catch (error) {
+    console.warn('Could not fetch Vercel deployment build logs:', error?.message || 'Unknown error')
+    return ''
+  }
+}
+
+function formatVercelDeploymentLogs(events) {
+  if (!Array.isArray(events)) {
+    throw new ApiError(502, 'INTEGRATION_ERROR', 'Vercel returned an invalid build log response.')
+  }
+
+  return events.map((event) => {
+    const text = event?.payload?.text || event?.text
+    if (typeof text === 'string') {
+      return text
+        .replace(/\u001b\[[0-9;]*m/g, '')
+        .replace(/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [redacted]')
+        .replace(/\b((?:api[_-]?key|access[_-]?token|password|secret)\s*[=:]\s*)[^\s,;]+/gi, '$1[redacted]')
+    }
+
+    return `[${typeof event?.type === 'string' ? event.type : 'event'}] ${JSON.stringify(event?.payload || event)}`
+  }).join('\n')
+}
+
+async function refreshVercelDeployment(savedDeployment, token) {
+  const savedState = String(savedDeployment.deploymentState || '').toUpperCase()
+  const isSavedFailure = savedState === 'ERROR' || savedState === 'CANCELED' || savedState === 'CANCELLED'
+  const shouldRefreshLogs = isSavedFailure && savedDeployment.deploymentLogsChecked !== true
+  const shouldRefreshStatus = activeDeploymentStates.has(savedState)
+  if (
+    (!shouldRefreshStatus && !shouldRefreshLogs)
+    || typeof savedDeployment.deploymentId !== 'string'
+  ) {
+    return savedDeployment
+  }
+
+  const deployment = shouldRefreshStatus
+    ? await requestProviderJson(
+      `${vercelApi}/v13/deployments/${encodeURIComponent(savedDeployment.deploymentId)}`,
+      token,
+      'Vercel',
+    )
+    : savedDeployment
+  const deploymentState = String(deployment.readyState || deployment.status || savedState).toUpperCase()
+  const isFailure = deploymentState === 'ERROR' || deploymentState === 'CANCELED' || deploymentState === 'CANCELLED'
+  const providerError = deployment.errorMessage || deployment.error?.message || savedDeployment.deploymentError
+  const providerErrorCode = deployment.errorCode || deployment.error?.code || savedDeployment.deploymentErrorCode
+  const fallbackError = typeof providerError === 'string' && providerError.trim()
+    ? providerError.trim().slice(0, 2000)
+    : `Vercel marked the deployment as ${deploymentState}. Check the deployment logs for details.`
+  const buildErrorDetails = isFailure
+    ? await getVercelBuildErrorDetails(savedDeployment.deploymentId, token)
+    : ''
+  const deploymentError = buildErrorDetails
+    ? `${fallbackError}\n\nBuild log details:\n${buildErrorDetails}`.slice(0, 5000)
+    : fallbackError
+
+  return {
+    ...savedDeployment,
+    deploymentState,
+    deploymentUrl: deployment.url ? `https://${deployment.url}` : savedDeployment.deploymentUrl || null,
+    deploymentError: isFailure ? deploymentError : null,
+    deploymentErrorCode: isFailure && providerErrorCode ? String(providerErrorCode).slice(0, 100) : null,
+    deploymentLogsChecked: isFailure,
+    deploymentUpdatedAt: new Date().toISOString(),
+  }
+}
+
+function deploymentStatusChanged(previous, next) {
+  return next.deploymentState !== previous.deploymentState
+    || next.deploymentUrl !== (previous.deploymentUrl || null)
+    || next.deploymentError !== (previous.deploymentError || null)
+    || next.deploymentErrorCode !== (previous.deploymentErrorCode || null)
+    || next.deploymentLogsChecked !== (previous.deploymentLogsChecked || false)
+}
+
 async function saveConnection({ userId, provider, providerAccountId, accountName, tokens }) {
   await prisma.integrationConnection.upsert({
     where: { userId_provider: { userId, provider } },
@@ -119,6 +240,27 @@ async function requireConnection(userId, provider) {
   return { connection, token: tokens.accessToken }
 }
 
+async function saveDeploymentFailure(projectId, vercelProjectId, error) {
+  const deploymentError = typeof error?.message === 'string' && error.message.trim()
+    ? error.message.trim().slice(0, 2000)
+    : 'Vercel could not start the deployment.'
+  const failure = {
+    projectId: vercelProjectId || null,
+    projectUrl: 'https://vercel.com/dashboard',
+    deploymentId: null,
+    deploymentUrl: null,
+    deploymentState: 'ERROR',
+    deploymentError,
+    deploymentErrorCode: typeof error?.code === 'string' ? error.code : null,
+    deploymentUpdatedAt: new Date().toISOString(),
+  }
+  await prisma.project.update({
+    where: { id: projectId },
+    data: { deploymentJson: failure },
+  })
+  return failure
+}
+
 function requireHttpsUrl(value, field, nullable = false) {
   if (nullable && value === null) return null
   const url = requireText(value, field)
@@ -147,6 +289,18 @@ function validatePublishingResult(value) {
       deploymentId: requireText(deployment.deploymentId, 'deployment.deploymentId'),
       deploymentUrl: requireHttpsUrl(deployment.deploymentUrl, 'deployment.deploymentUrl', true),
       deploymentState: requireText(deployment.deploymentState, 'deployment.deploymentState'),
+      ...(typeof deployment.deploymentError === 'string'
+        ? { deploymentError: deployment.deploymentError.slice(0, 5000) }
+        : {}),
+      ...(typeof deployment.deploymentErrorCode === 'string'
+        ? { deploymentErrorCode: deployment.deploymentErrorCode.slice(0, 100) }
+        : {}),
+      ...(typeof deployment.deploymentLogsChecked === 'boolean'
+        ? { deploymentLogsChecked: deployment.deploymentLogsChecked }
+        : {}),
+      ...(typeof deployment.deploymentUpdatedAt === 'string'
+        ? { deploymentUpdatedAt: deployment.deploymentUpdatedAt }
+        : {}),
     },
   }
 }
@@ -160,7 +314,28 @@ router.get('/publishing-results/:documentId', requireAuthentication, asyncHandle
     where: { userId_documentId: { userId: req.user.id, documentId } },
     select: { resultJson: true },
   })
-  res.json({ data: result?.resultJson || null })
+  let resultJson = result?.resultJson || null
+  if (req.query.refresh === 'true' && resultJson?.deployment) {
+    const savedDeployment = resultJson.deployment
+    const savedState = String(savedDeployment.deploymentState || '').toUpperCase()
+    const hasPendingState = activeDeploymentStates.has(savedState)
+    const isFailure = savedState === 'ERROR' || savedState === 'CANCELED' || savedState === 'CANCELLED'
+    if (
+      (hasPendingState || (isFailure && savedDeployment.deploymentLogsChecked !== true))
+      && typeof savedDeployment.deploymentId === 'string'
+    ) {
+      const { token } = await requireConnection(req.user.id, 'vercel')
+      const deployment = await refreshVercelDeployment(savedDeployment, token)
+      resultJson = { ...resultJson, deployment }
+      if (deploymentStatusChanged(savedDeployment, deployment)) {
+        await prisma.builderPublishingResult.update({
+          where: { userId_documentId: { userId: req.user.id, documentId } },
+          data: { resultJson },
+        })
+      }
+    }
+  }
+  res.json({ data: resultJson })
 }))
 
 router.put('/publishing-results/:documentId', requireAuthentication, asyncHandler(async (req, res) => {
@@ -228,6 +403,77 @@ router.delete('/:provider', requireAuthentication, asyncHandler(async (req, res)
     where: { userId: req.user.id, provider: req.params.provider },
   })
   res.status(204).end()
+}))
+
+router.get('/vercel/projects/:projectId/deployment-status', requireAuthentication, asyncHandler(async (req, res) => {
+  const project = await prisma.project.findFirst({
+    where: { id: req.params.projectId, userId: req.user.id },
+    select: { id: true, deploymentJson: true },
+  })
+  if (!project) {
+    throw new ApiError(404, 'NOT_FOUND', 'Project was not found.')
+  }
+
+  const savedDeployment = project.deploymentJson
+  if (!savedDeployment || typeof savedDeployment.deploymentId !== 'string') {
+    throw new ApiError(409, 'CONFLICT', 'This project has no active Vercel deployment to check.')
+  }
+
+  const { token } = await requireConnection(req.user.id, 'vercel')
+  const updatedDeployment = await refreshVercelDeployment(savedDeployment, token)
+  if (deploymentStatusChanged(savedDeployment, updatedDeployment)) {
+    await prisma.project.update({
+      where: { id: project.id },
+      data: { deploymentJson: updatedDeployment },
+    })
+  }
+
+  res.json({ data: updatedDeployment })
+}))
+
+router.get('/vercel/deployments/:deploymentId/logs', requireAuthentication, asyncHandler(async (req, res) => {
+  const deploymentId = requireText(req.params.deploymentId, 'deploymentId')
+  const projectId = typeof req.query.projectId === 'string' ? req.query.projectId : ''
+  const documentId = typeof req.query.documentId === 'string' ? req.query.documentId : ''
+  if (Boolean(projectId) === Boolean(documentId)) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'Provide exactly one of projectId or documentId.')
+  }
+
+  let savedDeployment
+  if (projectId) {
+    const project = await prisma.project.findFirst({
+      where: { id: projectId, userId: req.user.id },
+      select: { deploymentJson: true },
+    })
+    savedDeployment = project?.deploymentJson
+  } else {
+    if (documentId.length > 200) {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'documentId must be 200 characters or fewer.')
+    }
+    const publishingResult = await prisma.builderPublishingResult.findUnique({
+      where: { userId_documentId: { userId: req.user.id, documentId } },
+      select: { resultJson: true },
+    })
+    savedDeployment = publishingResult?.resultJson?.deployment
+  }
+
+  if (!savedDeployment || savedDeployment.deploymentId !== deploymentId) {
+    throw new ApiError(404, 'NOT_FOUND', 'Deployment was not found for this document or project.')
+  }
+
+  const { token } = await requireConnection(req.user.id, 'vercel')
+  const events = await requestProviderJson(
+    `${vercelApi}/v3/deployments/${encodeURIComponent(deploymentId)}/events?direction=forward&limit=-1`,
+    token,
+    'Vercel',
+  )
+
+  res.json({
+    data: {
+      deploymentId,
+      logs: formatVercelDeploymentLogs(events),
+    },
+  })
 }))
 
 router.post('/vercel/deploy', requireAuthentication, asyncHandler(async (req, res) => {
@@ -367,10 +613,10 @@ router.post('/vercel/deploy-project', requireAuthentication, asyncHandler(async 
   const { token } = await requireConnection(req.user.id, 'vercel')
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
   const vercelProjectName = `${project.slug}-${project.id}`
-  let vercelProject
-  if (project.vercelProjectId) {
-    vercelProject = { id: project.vercelProjectId, name: vercelProjectName }
-  } else {
+  let vercelProject = project.vercelProjectId
+    ? { id: project.vercelProjectId, name: vercelProjectName }
+    : null
+  if (!project.vercelProjectId) {
     try {
       vercelProject = await requestProviderJson(`${vercelApi}/v11/projects`, token, 'Vercel', {
         method: 'POST',
@@ -385,8 +631,9 @@ router.post('/vercel/deploy-project', requireAuthentication, asyncHandler(async 
       })
     } catch (error) {
       if (error.providerStatus === 409) {
-        throw new ApiError(409, 'CONFLICT', 'The Vercel project name is already in use. Change the project slug and try again.')
+        error = new ApiError(409, 'CONFLICT', 'The Vercel project name is already in use. Change the project slug and try again.')
       }
+      await saveDeploymentFailure(project.id, project.vercelProjectId, error)
       throw error
     }
     await prisma.project.update({
@@ -407,17 +654,26 @@ router.post('/vercel/deploy-project', requireAuthentication, asyncHandler(async 
     data: content,
     encoding: 'utf-8',
   }))
-  const deployment = await requestProviderJson(`${vercelApi}/v13/deployments`, token, 'Vercel', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      name: vercelProject.name || vercelProjectName,
-      project: vercelProject.id,
-      target: 'production',
-      files,
-      projectSettings,
-    }),
-  })
+  let deployment
+  try {
+    deployment = await requestProviderJson(`${vercelApi}/v13/deployments`, token, 'Vercel', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: vercelProject.name || vercelProjectName,
+        project: vercelProject.id,
+        target: 'production',
+        files,
+        projectSettings,
+      }),
+    })
+    if (typeof deployment.id !== 'string' || !deployment.id) {
+      throw new ApiError(502, 'INTEGRATION_ERROR', 'Vercel did not return a deployment ID.')
+    }
+  } catch (error) {
+    await saveDeploymentFailure(project.id, vercelProject.id, error)
+    throw error
+  }
 
   const result = {
     projectId: vercelProject.id,
@@ -425,6 +681,9 @@ router.post('/vercel/deploy-project', requireAuthentication, asyncHandler(async 
     deploymentId: deployment.id,
     deploymentUrl: deployment.url ? `https://${deployment.url}` : null,
     deploymentState: deployment.readyState || deployment.status || 'QUEUED',
+    deploymentError: null,
+    deploymentErrorCode: null,
+    deploymentUpdatedAt: new Date().toISOString(),
   }
   await prisma.project.update({
     where: { id: project.id },
