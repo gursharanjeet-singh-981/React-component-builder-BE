@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai'
+import { getAiProviderErrorStatus } from './ai-error-status.js'
 
 const maxPageSize = 120_000
 const maxFindings = 8
@@ -212,7 +213,7 @@ Do not include markdown, code fences, or text outside the JSON.`,
       error?.status || '',
       error?.message || 'Unknown error',
     )
-    const status = Number(error?.status) || 502
+    const status = getAiProviderErrorStatus(error)
     return res.status(status).json({
       error: status === 429
         ? 'Gemini quota reached. Please try again later.'

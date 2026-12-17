@@ -4,17 +4,9 @@
   {
    "src": "api/index.js",
    "use": "@vercel/node"
-  },
-  {
-   "src": "api/generate.js",
-   "use": "@vercel/node"
   }
  ],
  "routes": [
-  {
-   "src": "/api/generate",
-   "dest": "api/generate.js"
-  },
   {
    "src": "/(.*)",
    "dest": "api/index.js"

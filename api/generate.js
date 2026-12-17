@@ -1,6 +1,7 @@
 import { GoogleGenAI } from "@google/genai";
 import cors from "cors";
 import process from "node:process";
+import { getAiProviderErrorStatus } from "./ai-error-status.js";
 
 const corsMiddleware = cors({ preflightContinue: true });
 
@@ -164,7 +165,7 @@ export default async function handler(req, res) {
             error?.message || "Unknown error"
         );
 
-        const status = Number(error?.status) || 500;
+        const status = getAiProviderErrorStatus(error, 500);
 
         return res.status(status).json({
             error: status === 429

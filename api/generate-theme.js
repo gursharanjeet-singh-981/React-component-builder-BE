@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai'
+import { getAiProviderErrorStatus } from './ai-error-status.js'
 
 const allowedStyles = new Set(['auto', 'corporate', 'minimal', 'luxury', 'modern', 'colorful'])
 const allowedHoverEffects = new Set(['scale', 'lift', 'glow', 'darken', 'none'])
@@ -572,7 +573,7 @@ Return ONLY valid JSON (no markdown, no code fences, no explanation) matching th
       error?.message || 'Unknown error',
     )
 
-    const status = Number(error?.status) || 502
+    const status = getAiProviderErrorStatus(error)
     return res.status(status).json({
       error: status === 429
         ? 'Gemini quota reached. Please try again later.'

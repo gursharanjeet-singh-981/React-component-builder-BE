@@ -28,8 +28,10 @@ themselves are not business operations in the contract.
 
 `POST /api/generate-from-prompt` creates a native, editable Component Builder
 layout from a text prompt, optionally guided by uploaded desktop and mobile
-design images. It does not save or publish the page. The endpoint uses the
-backend's `GEMINI_API_KEY` and does not accept or return JSX.
+design images. It does not save or publish the page. The endpoint requires an
+authenticated user with AI features enabled in settings, uses the backend's
+`GEMINI_API_KEY`, and does not accept or return JSX. If AI mode is disabled,
+the API returns `403 AI_DISABLED`.
 
 Request:
 
@@ -216,19 +218,21 @@ Authorization: Bearer <accessToken>
 
 ### `PATCH /api/auth/me`
 
-Updates the authenticated user's profile. Send one or both fields:
+Updates the authenticated user's profile or AI mode preference. For manual-only
+mode, send `"aiEnabled": false`; send `true` to re-enable AI features:
 
 ```json
 {
-  "name": "Alex Morgan",
-  "profileImage": "data:image/png;base64,..."
+  "aiEnabled": false
 }
 ```
 
 Names must contain non-whitespace text and be at most 80 characters. Supported
 profile images are PNG, JPEG, and WebP files up to 2 MB, sent as data URLs.
 Set `profileImage` to `null` to remove the current image. The response contains
-the updated user in `data.user`.
+the updated user, including `aiEnabled`, in `data.user`. AI generation,
+design-conversion, theme-generation, and page-assistant endpoints reject
+requests while this preference is disabled.
 
 Access tokens expire after one hour. There is no refresh or logout endpoint;
 clients should log in again after expiration.

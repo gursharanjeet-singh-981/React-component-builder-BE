@@ -11,7 +11,7 @@ import themesRouter from './routes/themes.js'
 import authRouter from './routes/auth.js'
 import mediaRouter, { getMediaAssetContent } from './routes/media.js'
 import integrationsRouter from './routes/integrations.js'
-import { requireAuthentication } from './auth-middleware.js'
+import { requireAiEnabled, requireAuthentication } from './auth-middleware.js'
 import generateHandler from '../../api/generate.js'
 import generateFromPromptHandler from '../../api/generate-from-prompt.js'
 import generateThemeHandler from '../../api/generate-theme.js'
@@ -65,10 +65,10 @@ app.get('/api/health', asyncHandler(async (req, res) => {
   }
 }))
 
-app.post('/api/generate', asyncHandler(generateHandler))
-app.post('/api/generate-from-prompt', asyncHandler(generateFromPromptHandler))
-app.post('/api/generate-theme', requireAuthentication, asyncHandler(generateThemeHandler))
-app.post('/api/analyze-page', requireAuthentication, asyncHandler(analyzePageHandler))
+app.post('/api/generate', requireAuthentication, requireAiEnabled, asyncHandler(generateHandler))
+app.post('/api/generate-from-prompt', requireAuthentication, requireAiEnabled, asyncHandler(generateFromPromptHandler))
+app.post('/api/generate-theme', requireAuthentication, requireAiEnabled, asyncHandler(generateThemeHandler))
+app.post('/api/analyze-page', requireAuthentication, requireAiEnabled, asyncHandler(analyzePageHandler))
 
 app.use('/api/auth', authRouter)
 app.use('/api/themes', requireAuthentication, themesRouter)

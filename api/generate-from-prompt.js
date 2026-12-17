@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai'
+import { getAiProviderErrorStatus } from './ai-error-status.js'
 
 const allowedElementTypes = new Set([
   'button',
@@ -370,7 +371,7 @@ Keep the sections concise and visually coherent. Do not output JSX, HTML, CSS, m
       error?.message || 'Unknown error',
     )
 
-    const status = Number(error?.status) || 502
+    const status = getAiProviderErrorStatus(error)
     return res.status(status).json({
       error: status === 429
         ? 'Gemini quota reached. Please try again later.'

@@ -16,7 +16,14 @@ export const requireAuthentication = asyncHandler(async (req, res, next) => {
 
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { id: true, email: true, name: true, profileImage: true, createdAt: true },
+    select: {
+      id: true,
+      email: true,
+      name: true,
+      profileImage: true,
+      aiEnabled: true,
+      createdAt: true,
+    },
   })
   if (!user) {
     throw new ApiError(401, 'UNAUTHORIZED', 'The access token is invalid or expired.')
@@ -25,3 +32,15 @@ export const requireAuthentication = asyncHandler(async (req, res, next) => {
   req.user = user
   next()
 })
+
+export const requireAiEnabled = (req, res, next) => {
+  if (!req.user?.aiEnabled) {
+    return res.status(403).json({
+      error: {
+        code: 'AI_DISABLED',
+        message: 'AI features are disabled in your settings. Switch to AI mode to use this feature.',
+      },
+    })
+  }
+  next()
+}

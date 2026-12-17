@@ -29,6 +29,7 @@ model User {
   passwordHash String
   name         String   @default("")
   profileImage String?
+  aiEnabled    Boolean  @default(true)
   createdAt    DateTime @default(now())
 
   themes     Theme[]

@@ -45,6 +45,7 @@ function userResponse(user) {
     email: user.email,
     name: user.name,
     profileImage: user.profileImage,
+    aiEnabled: user.aiEnabled,
     createdAt: user.createdAt,
   }
 }
@@ -56,7 +57,7 @@ router.post('/register', asyncHandler(async (req, res) => {
   const passwordHash = await hashPassword(password)
   const user = await prisma.user.create({
     data: { email, passwordHash },
-    select: { id: true, email: true, name: true, profileImage: true, createdAt: true },
+    select: { id: true, email: true, name: true, profileImage: true, aiEnabled: true, createdAt: true },
   })
   const accessToken = await createAccessToken(user.id)
 
@@ -220,14 +221,20 @@ router.patch('/me', requireAuthentication, asyncHandler(async (req, res) => {
     }
     data.profileImage = profileImage
   }
+  if (Object.hasOwn(req.body ?? {}, 'aiEnabled')) {
+    if (typeof req.body.aiEnabled !== 'boolean') {
+      throw new ApiError(400, 'VALIDATION_ERROR', 'aiEnabled must be a boolean.')
+    }
+    data.aiEnabled = req.body.aiEnabled
+  }
   if (Object.keys(data).length === 0) {
-    throw new ApiError(400, 'VALIDATION_ERROR', 'Provide at least one profile field to update.')
+    throw new ApiError(400, 'VALIDATION_ERROR', 'Provide at least one profile or preference field to update.')
   }
 
   const user = await prisma.user.update({
     where: { id: req.user.id },
     data,
-    select: { id: true, email: true, name: true, profileImage: true, createdAt: true },
+    select: { id: true, email: true, name: true, profileImage: true, aiEnabled: true, createdAt: true },
   })
   res.json({ data: { user } })
 }))
