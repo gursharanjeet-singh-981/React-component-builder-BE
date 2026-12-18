@@ -358,7 +358,11 @@ Required body:
 ```
 
 `status` is optional and defaults to `DRAFT`. `contentJson` must be a JSON
-object or array. New pages start at version `1`.
+object or array. New pages start at version `1` and create an initial history
+snapshot. `versionSource` is optional and defaults to `BUILDER`; use `PROMPT`
+for prompt-generated content or `AI_ASSISTANT` for changes proposed by the
+builder assistant. An optional `sourcePrompt` (maximum 4,000 characters) is
+retained with AI revisions.
 
 ### `GET /api/pages/:id`
 
@@ -369,7 +373,24 @@ Gets one page by its ID, including its theme's `id`, `name`, and `slug`.
 Updates any subset of `name`, `slug`, `themeId`, `projectId`, `contentJson`, and `status` on
 a page owned by the authenticated user. Any replacement theme or project must also belong
 to that user. Set `projectId` to `null` to remove the page from its project. At least one field is required. Updating `contentJson` increments
-`version`; other field updates do not.
+`version` and records a content snapshot. `versionSource` may be `PROMPT`,
+`AI_ASSISTANT`, or `BUILDER` (default); `sourcePrompt` is optional and is
+retained only with AI sources. Other field updates do not create a revision.
+
+### `GET /api/pages/:id/versions`
+
+Returns the page's saved content snapshots, newest version first. Each revision
+includes its JSON content, source (`PROMPT`, `AI_ASSISTANT`, `BUILDER`,
+`RESTORE`, or `LEGACY`), optional source prompt, and timestamp. The history
+migration adds one `LEGACY` snapshot for each existing page at its current
+version; states from before the migration cannot be reconstructed.
+
+### `POST /api/pages/:id/versions/:version/restore`
+
+Restores the selected version's content and records the result as a new
+`RESTORE` revision. The current version number always increases; restoring
+does not delete or overwrite any history entries. The response is the updated
+page.
 
 ### `POST /api/pages/:id/publish`
 
