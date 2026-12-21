@@ -9,6 +9,7 @@ import {
 
 const router = Router()
 const pageStatuses = new Set(['DRAFT', 'PUBLISHED'])
+const pageVersionSources = new Set(['PROMPT', 'AI_ASSISTANT', 'BUILDER'])
 
 async function requireOwnedPage(id, userId) {
   const page = await prisma.page.findFirst({ where: { id, userId } })
@@ -41,6 +42,31 @@ function requireStatus(value) {
   return value
 }
 
+function requireVersionSource(value) {
+  if (value === undefined) return 'BUILDER'
+  if (!pageVersionSources.has(value)) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'versionSource must be PROMPT, AI_ASSISTANT, or BUILDER.')
+  }
+  return value
+}
+
+function requireSourcePrompt(value) {
+  if (value === undefined || value === null) return null
+  const prompt = requireText(value, 'sourcePrompt')
+  if (prompt.length > 4000) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'sourcePrompt must be no more than 4000 characters.')
+  }
+  return prompt
+}
+
+function requireVersionNumber(value) {
+  const version = Number(value)
+  if (!Number.isSafeInteger(version) || version < 1) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'version must be a positive integer.')
+  }
+  return version
+}
+
 router.get('/', asyncHandler(async (req, res) => {
   const where = { userId: req.user.id }
   if (req.query.themeId !== undefined) {
@@ -70,6 +96,12 @@ router.post('/', asyncHandler(async (req, res) => {
   if (projectId) await requireOwnedProject(projectId, req.user.id)
   const name = requireText(req.body?.name, 'name')
   const slug = requireText(req.body?.slug, 'slug')
+  const contentJson = requireJson(req.body?.contentJson, 'contentJson')
+  const versionSource = requireVersionSource(req.body?.versionSource)
+  const sourcePrompt = requireSourcePrompt(req.body?.sourcePrompt)
+  if (sourcePrompt && versionSource === 'BUILDER') {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'sourcePrompt requires a PROMPT or AI_ASSISTANT versionSource.')
+  }
   const existingPage = await prisma.page.findFirst({
     where: { userId: req.user.id, projectId, slug },
     select: { id: true },
@@ -78,18 +110,70 @@ router.post('/', asyncHandler(async (req, res) => {
     throw new ApiError(409, 'CONFLICT', `A page with the slug "${slug}" already exists in this ${projectId ? 'project' : 'account'}.`)
   }
 
-  const page = await prisma.page.create({
-    data: {
-      name,
-      slug,
-      themeId,
-      projectId,
-      contentJson: requireJson(req.body?.contentJson, 'contentJson'),
-      userId: req.user.id,
-      ...(req.body?.status === undefined ? {} : { status: requireStatus(req.body.status) }),
-    },
+  const page = await prisma.$transaction(async (tx) => {
+    const createdPage = await tx.page.create({
+      data: {
+        name,
+        slug,
+        themeId,
+        projectId,
+        contentJson,
+        userId: req.user.id,
+        ...(req.body?.status === undefined ? {} : { status: requireStatus(req.body.status) }),
+      },
+    })
+    await tx.pageVersion.create({
+      data: {
+        pageId: createdPage.id,
+        version: createdPage.version,
+        contentJson,
+        source: versionSource,
+        prompt: sourcePrompt,
+      },
+    })
+    return createdPage
   })
   res.status(201).json({ data: page })
+}))
+
+router.get('/:id/versions', asyncHandler(async (req, res) => {
+  await requireOwnedPage(req.params.id, req.user.id)
+  const versions = await prisma.pageVersion.findMany({
+    where: { pageId: req.params.id },
+    orderBy: { version: 'desc' },
+  })
+  res.json({ data: versions })
+}))
+
+router.post('/:id/versions/:version/restore', asyncHandler(async (req, res) => {
+  await requireOwnedPage(req.params.id, req.user.id)
+  const version = requireVersionNumber(req.params.version)
+  const snapshot = await prisma.pageVersion.findUnique({
+    where: { pageId_version: { pageId: req.params.id, version } },
+  })
+  if (!snapshot) {
+    throw new ApiError(404, 'NOT_FOUND', 'Page version was not found.')
+  }
+
+  const page = await prisma.$transaction(async (tx) => {
+    const restoredPage = await tx.page.update({
+      where: { id: req.params.id },
+      data: {
+        contentJson: snapshot.contentJson,
+        version: { increment: 1 },
+      },
+    })
+    await tx.pageVersion.create({
+      data: {
+        pageId: restoredPage.id,
+        version: restoredPage.version,
+        contentJson: snapshot.contentJson,
+        source: 'RESTORE',
+      },
+    })
+    return restoredPage
+  })
+  res.json({ data: page })
 }))
 
 router.get('/:id', asyncHandler(async (req, res) => {
@@ -124,6 +208,21 @@ router.patch('/:id', asyncHandler(async (req, res) => {
     data.contentJson = requireJson(req.body.contentJson, 'contentJson')
     data.version = { increment: 1 }
   }
+  if (
+    !Object.hasOwn(data, 'contentJson')
+    && (Object.hasOwn(req.body ?? {}, 'versionSource') || Object.hasOwn(req.body ?? {}, 'sourcePrompt'))
+  ) {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'versionSource and sourcePrompt can only be provided when updating contentJson.')
+  }
+  const versionSource = Object.hasOwn(data, 'contentJson')
+    ? requireVersionSource(req.body?.versionSource)
+    : null
+  const sourcePrompt = Object.hasOwn(data, 'contentJson')
+    ? requireSourcePrompt(req.body?.sourcePrompt)
+    : null
+  if (sourcePrompt && versionSource === 'BUILDER') {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'sourcePrompt requires a PROMPT or AI_ASSISTANT versionSource.')
+  }
   if (Object.hasOwn(req.body ?? {}, 'status')) data.status = requireStatus(req.body.status)
   if (Object.keys(data).length === 0) {
     throw new ApiError(400, 'VALIDATION_ERROR', 'Provide at least one field to update.')
@@ -146,9 +245,23 @@ router.patch('/:id', asyncHandler(async (req, res) => {
       throw new ApiError(409, 'CONFLICT', `A page with the slug "${targetSlug}" already exists in this ${targetProjectId ? 'project' : 'account'}.`)
     }
   }
-  const page = await prisma.page.update({
-    where: { id: req.params.id },
-    data,
+  const page = await prisma.$transaction(async (tx) => {
+    const updatedPage = await tx.page.update({
+      where: { id: req.params.id },
+      data,
+    })
+    if (Object.hasOwn(data, 'contentJson')) {
+      await tx.pageVersion.create({
+        data: {
+          pageId: updatedPage.id,
+          version: updatedPage.version,
+          contentJson: data.contentJson,
+          source: versionSource,
+          prompt: sourcePrompt,
+        },
+      })
+    }
+    return updatedPage
   })
   res.json({ data: page })
 }))
