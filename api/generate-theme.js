@@ -1,4 +1,9 @@
 import { GoogleGenAI } from '@google/genai'
+import {
+  checkAiFeatureAccess,
+  recordAiCallResult,
+  validateThemeVariations,
+} from '../server/src/ai-guardrails.js'
 
 const allowedStyles = new Set(['auto', 'corporate', 'minimal', 'luxury', 'modern', 'colorful'])
 const allowedHoverEffects = new Set(['scale', 'lift', 'glow', 'darken', 'none'])
@@ -389,15 +394,28 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Provide a theme prompt, website purpose, or reference image.' })
   }
 
+  const access = checkAiFeatureAccess('themeGeneration', { userId: req.user?.id || null })
+  if (!access.allowed) {
+    return res.status(access.httpStatus).json(access.body)
+  }
+
   const apiKey = process.env.GEMINI_API_KEY
   if (!apiKey) {
     console.error('GEMINI_API_KEY is missing.')
-    return res.status(500).json({ error: 'Gemini is not configured on the server.' })
+    return res.status(503).json({
+      error: {
+        code: 'AI_UNAVAILABLE',
+        message: 'Gemini is not configured on the server.',
+      },
+    })
   }
+
+  const activeModel = access.config.model || 'gemini-3.6-flash'
+  let promptText = ''
+  const hasImage = Boolean(referenceImage?.data)
 
   try {
     const ai = new GoogleGenAI({ apiKey })
-    const hasImage = Boolean(referenceImage?.data)
     const input = []
 
     if (hasImage) {
@@ -408,9 +426,7 @@ export default async function handler(req, res) {
       })
     }
 
-    input.push({
-      type: 'text',
-      text: `You are an expert UI/UX design systems architect.
+    promptText = `You are an expert UI/UX design systems architect.
 Generate ${variationsCount} complete, distinct, production-ready website theme variation${variationsCount > 1 ? 's' : ''}.
 
 Inputs:
@@ -520,11 +536,14 @@ Return ONLY valid JSON (no markdown, no code fences, no explanation) matching th
       }
     }
   ]
-}`,
+}`
+    input.push({
+      type: 'text',
+      text: promptText,
     })
 
     const interaction = await ai.interactions.create({
-      model: 'gemini-3.6-flash',
+      model: activeModel,
       input,
     })
 
@@ -549,6 +568,18 @@ Return ONLY valid JSON (no markdown, no code fences, no explanation) matching th
       configJson: normalizeGeneratedConfig(item?.configJson),
     }))
 
+    const validation = validateThemeVariations(variations)
+    const aiMeta = recordAiCallResult({
+      feature: 'themeGeneration',
+      userId: req.user?.id || null,
+      config: access.config,
+      interaction,
+      promptText,
+      imageCount: hasImage ? 1 : 0,
+      outputText: interaction.output_text,
+      status: 'success',
+    })
+
     const referenceAnalysis = hasImage && parsed?.referenceAnalysis && typeof parsed.referenceAnalysis === 'object'
       ? {
           paletteSummary: String(parsed.referenceAnalysis.paletteSummary || ''),
@@ -564,6 +595,8 @@ Return ONLY valid JSON (no markdown, no code fences, no explanation) matching th
         referenceAnalysis,
         variations,
       },
+      validation,
+      aiMeta,
     })
   } catch (error) {
     console.error(
@@ -573,10 +606,23 @@ Return ONLY valid JSON (no markdown, no code fences, no explanation) matching th
     )
 
     const status = Number(error?.status) || 502
+    recordAiCallResult({
+      feature: 'themeGeneration',
+      userId: req.user?.id || null,
+      config: access.config,
+      promptText,
+      imageCount: hasImage ? 1 : 0,
+      status: 'error',
+      errorCode: status === 429 ? 'AI_QUOTA_EXCEEDED' : 'AI_ERROR',
+      errorMessage: error?.message || 'Gemini theme generation failed.',
+    })
     return res.status(status).json({
-      error: status === 429
-        ? 'Gemini quota reached. Please try again later.'
-        : 'Gemini could not generate themes. Please revise your prompt or image and try again.',
+      error: {
+        code: status === 429 ? 'AI_QUOTA_EXCEEDED' : 'AI_UNAVAILABLE',
+        message: status === 429
+          ? 'Gemini quota reached. Please try again later or customize a preset theme.'
+          : 'Gemini could not generate themes. Please revise your prompt or create a theme manually.',
+      },
     })
   }
 }

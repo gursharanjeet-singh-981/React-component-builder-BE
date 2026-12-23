@@ -1,6 +1,11 @@
 import { GoogleGenAI } from "@google/genai";
 import cors from "cors";
 import process from "node:process";
+import {
+    checkAiFeatureAccess,
+    recordAiCallResult,
+    validateGeneratedJsx,
+} from "../server/src/ai-guardrails.js";
 
 const corsMiddleware = cors({ preflightContinue: true });
 
@@ -26,14 +31,26 @@ export default async function handler(req, res) {
         });
     }
 
+    const access = checkAiFeatureAccess("designToCode", { userId: req.user?.id || null });
+    if (!access.allowed) {
+        return res.status(access.httpStatus).json(access.body);
+    }
+
+    const activeModel = access.config.model || "gemini-3.6-flash";
+    let promptText = "";
+    let imageCount = 0;
+
     try {
         const apiKey = process.env.GEMINI_API_KEY;
 
         if (!apiKey) {
             console.error("GEMINI_API_KEY is missing.");
 
-            return res.status(500).json({
-                error: "Server API key is not configured.",
+            return res.status(503).json({
+                error: {
+                    code: "AI_UNAVAILABLE",
+                    message: "Server API key is not configured.",
+                },
             });
         }
 
@@ -67,6 +84,7 @@ export default async function handler(req, res) {
             data: desktopImage.data,
             mime_type: desktopImage.mime_type,
         });
+        imageCount += 1;
 
         // Mobile image
         if (mobileImage?.data && mobileImage?.mime_type) {
@@ -75,12 +93,11 @@ export default async function handler(req, res) {
                 data: mobileImage.data,
                 mime_type: mobileImage.mime_type,
             });
+            imageCount += 1;
         }
 
         //Prompt
-        input.push({
-            type: "text",
-            text: `
+        promptText = `
             You are an expert React frontend developer.
             Analyze the uploaded website design image(s).
             Convert the design into a functional React JSX component.
@@ -121,16 +138,19 @@ export default async function handler(req, res) {
             13. The component must be directly usable in a React application.
             14. Component name must be exactly: ${pageName}
 
-            Return ONLY the JSX component.`,
+            Return ONLY the JSX component.`;
+        input.push({
+            type: "text",
+            text: promptText,
         });
 
         // Gemini Interactions API
         console.log(
-            "Calling Gemini model: gemini-3.6-flash"
+            `Calling Gemini model: ${activeModel}`
         );
 
         const interaction = await ai.interactions.create({
-            model: "gemini-3.6-flash",
+            model: activeModel,
             input,
         });
 
@@ -149,6 +169,31 @@ export default async function handler(req, res) {
             .replace(/\s*```$/, "")
             .trim();
 
+        const validation = validateGeneratedJsx(code, pageName);
+        const aiMeta = recordAiCallResult({
+            feature: "designToCode",
+            userId: req.user?.id || null,
+            config: access.config,
+            interaction,
+            promptText,
+            imageCount,
+            outputText: code,
+            status: validation.valid ? "success" : "error",
+            errorCode: validation.valid ? null : "VALIDATION_FAILED",
+            errorMessage: validation.errors.join(" "),
+        });
+
+        if (!validation.valid) {
+            return res.status(422).json({
+                error: {
+                    code: "AI_OUTPUT_INVALID",
+                    message: `Generated JSX failed safety validation: ${validation.errors.join(" ")}`,
+                    validation,
+                },
+                aiMeta,
+            });
+        }
+
         console.log(
             "Gemini JSX generation completed."
         );
@@ -156,6 +201,8 @@ export default async function handler(req, res) {
         return res.status(200).json({
             success: true,
             code,
+            validation,
+            aiMeta,
         });
     } catch (error) {
         console.error(
@@ -164,12 +211,26 @@ export default async function handler(req, res) {
             error?.message || "Unknown error"
         );
 
-        const status = Number(error?.status) || 500;
+        const status = Number(error?.status) || 502;
+
+        recordAiCallResult({
+            feature: "designToCode",
+            userId: req.user?.id || null,
+            config: access.config,
+            promptText,
+            imageCount,
+            status: "error",
+            errorCode: status === 429 ? "AI_QUOTA_EXCEEDED" : "AI_ERROR",
+            errorMessage: error?.message || "Gemini generation failed.",
+        });
 
         return res.status(status).json({
-            error: status === 429
-                ? "Gemini quota reached. Please try again later."
-                : "Gemini generation failed. Check the backend logs.",
+            error: {
+                code: status === 429 ? "AI_QUOTA_EXCEEDED" : "AI_UNAVAILABLE",
+                message: status === 429
+                    ? "Gemini quota reached. Please try again later or switch to manual building."
+                    : "Gemini generation failed. Check the backend logs or continue manually.",
+            },
         });
     }
 }
