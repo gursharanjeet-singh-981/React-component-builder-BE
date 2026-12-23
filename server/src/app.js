@@ -11,6 +11,7 @@ import themesRouter from './routes/themes.js'
 import authRouter from './routes/auth.js'
 import mediaRouter, { getMediaAssetContent } from './routes/media.js'
 import integrationsRouter from './routes/integrations.js'
+import aiRouter from './routes/ai.js'
 import { requireAuthentication } from './auth-middleware.js'
 import generateHandler from '../../api/generate.js'
 import generateFromPromptHandler from '../../api/generate-from-prompt.js'
@@ -70,6 +71,7 @@ app.post('/api/generate-from-prompt', asyncHandler(generateFromPromptHandler))
 app.post('/api/generate-theme', requireAuthentication, asyncHandler(generateThemeHandler))
 app.post('/api/analyze-page', requireAuthentication, asyncHandler(analyzePageHandler))
 
+app.use('/api/ai', aiRouter)
 app.use('/api/auth', authRouter)
 app.use('/api/themes', requireAuthentication, themesRouter)
 app.use('/api/projects', requireAuthentication, projectsRouter)

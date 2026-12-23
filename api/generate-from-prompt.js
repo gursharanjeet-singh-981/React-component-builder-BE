@@ -1,4 +1,9 @@
 import { GoogleGenAI } from '@google/genai'
+import {
+  checkAiFeatureAccess,
+  recordAiCallResult,
+  sanitizeGeneratedLayout,
+} from '../server/src/ai-guardrails.js'
 
 const allowedElementTypes = new Set([
   'button',
@@ -278,15 +283,30 @@ export default async function generateFromPrompt(req, res) {
   if (mobileImage?.data && !desktopImage?.data) {
     return res.status(400).json({ error: 'A desktop design image is required when a mobile design image is provided.' })
   }
+  const imageBased = Boolean(desktopImage?.data)
+  const featureKey = imageBased ? 'designToCode' : 'pageGeneration'
+  const access = checkAiFeatureAccess(featureKey, { userId: req.user?.id || null })
+  if (!access.allowed) {
+    return res.status(access.httpStatus).json(access.body)
+  }
+
   const apiKey = process.env.GEMINI_API_KEY
   if (!apiKey) {
     console.error('GEMINI_API_KEY is missing.')
-    return res.status(500).json({ error: 'Gemini is not configured on the server.' })
+    return res.status(503).json({
+      error: {
+        code: 'AI_UNAVAILABLE',
+        message: 'Gemini is not configured on the server.',
+      },
+    })
   }
+
+  const activeModel = access.config.model || 'gemini-3.6-flash'
+  let promptText = ''
+  let imageCount = 0
 
   try {
     const ai = new GoogleGenAI({ apiKey })
-    const imageBased = Boolean(desktopImage?.data)
     const generationPrompt = prompt || 'Recreate the uploaded design as an editable page.'
     const input = []
     for (const image of [desktopImage, mobileImage]) {
@@ -296,11 +316,10 @@ export default async function generateFromPrompt(req, res) {
           data: image.data,
           mime_type: image.mime_type,
         })
+        imageCount += 1
       }
     }
-    input.push({
-      type: 'text',
-      text: `${imageBased
+    promptText = `${imageBased
   ? `Create a polished, responsive, editable Component Builder page from the uploaded design image${mobileImage?.data ? 's' : ''}. Match the visual structure, content, colors, spacing, and typography as closely as possible.`
   : 'Create a polished, responsive landing page from the user brief below.'}
 
@@ -319,10 +338,13 @@ Every row must have a cols array with 1 to 4 columns. Every column must have an 
 ${imageBased
   ? 'Recreate the visible page sections from the design.'
   : 'Create a complete page with navigation/header, hero, useful sections relevant to the brief, and a footer when appropriate. Use brief-specific copy rather than placeholders.'}
-Keep the sections concise and visually coherent. Do not output JSX, HTML, CSS, markdown, code fences, or explanation.`,
+Keep the sections concise and visually coherent. Do not output JSX, HTML, CSS, markdown, code fences, or explanation.`
+    input.push({
+      type: 'text',
+      text: promptText,
     })
     const interaction = await ai.interactions.create({
-      model: 'gemini-3.6-flash',
+      model: activeModel,
       input,
     })
 
@@ -340,6 +362,7 @@ Keep the sections concise and visually coherent. Do not output JSX, HTML, CSS, m
       rows: normalizeRows(rawLayout.rows),
     }
     validateLayout(layout)
+    const { layout: safeLayout, validation } = sanitizeGeneratedLayout(layout)
 
     const originalTypes = []
     for (const row of rawLayout.rows || []) {
@@ -353,15 +376,29 @@ Keep the sections concise and visually coherent. Do not output JSX, HTML, CSS, m
     }
     if (originalTypes.length) {
       console.warn('Recovered unsupported Gemini builder element types:', [...new Set(originalTypes)])
+      validation.warnings.push(`Normalized unsupported element type(s): ${[...new Set(originalTypes)].join(', ')}.`)
     }
 
-    const name = typeof layout.name === 'string' && layout.name.trim()
-      ? layout.name.trim().slice(0, 100)
+    const name = typeof safeLayout.name === 'string' && safeLayout.name.trim()
+      ? safeLayout.name.trim().slice(0, 100)
       : 'AI Generated Page'
+
+    const aiMeta = recordAiCallResult({
+      feature: featureKey,
+      userId: req.user?.id || null,
+      config: access.config,
+      interaction,
+      promptText,
+      imageCount,
+      outputText: interaction.output_text,
+      status: 'success',
+    })
 
     return res.status(200).json({
       success: true,
-      data: { name, rows: layout.rows },
+      data: { name, rows: safeLayout.rows },
+      validation,
+      aiMeta,
     })
   } catch (error) {
     console.error(
@@ -371,10 +408,23 @@ Keep the sections concise and visually coherent. Do not output JSX, HTML, CSS, m
     )
 
     const status = Number(error?.status) || 502
+    recordAiCallResult({
+      feature: featureKey,
+      userId: req.user?.id || null,
+      config: access.config,
+      promptText,
+      imageCount,
+      status: 'error',
+      errorCode: status === 429 ? 'AI_QUOTA_EXCEEDED' : 'AI_ERROR',
+      errorMessage: error?.message || 'Gemini prompt generation failed.',
+    })
     return res.status(status).json({
-      error: status === 429
-        ? 'Gemini quota reached. Please try again later.'
-        : 'Gemini could not create a valid page. Please revise the prompt and try again.',
+      error: {
+        code: status === 429 ? 'AI_QUOTA_EXCEEDED' : 'AI_UNAVAILABLE',
+        message: status === 429
+          ? 'Gemini quota reached. Please try again later or switch to a template.'
+          : 'Gemini could not create a valid page. Please revise the prompt or start from a template.',
+      },
     })
   }
 }
